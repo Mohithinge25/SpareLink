@@ -19,7 +19,7 @@ cd backend
 py -m venv .venv
 .venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-Copy-Item .env.example .env
+Copy-Item ..\.env.example .env
 alembic upgrade head
 python -m seed.seed
 uvicorn app.main:app --reload
@@ -119,3 +119,48 @@ Migration `002_organization_trust` adds organization business/verification field
 ## Current real-world limitations
 
 Verification is an admin workflow and does not query government registries. Photos use local filesystem storage; deployers should configure durable object storage and backups before production use. Sample/demo organizations remain fictional and marked as such. No real companies, GSTINs, registrations or stock records are bundled.
+
+## Public deployment (Vercel + Render + Neon)
+
+Deployment is configured but has not been performed. The Vercel project should use `frontend` as its root directory; `frontend/vercel.json` builds the Vite app and rewrites client-side routes to `index.html`. The Render Blueprint at `render.yaml` uses a free web service, runs Alembic from the startup command before launching FastAPI, and checks `/api/health`. Create a Neon PostgreSQL database separately and provide its connection URL in Render.
+
+### 1. Create Neon PostgreSQL
+
+Create a Neon project and database, then create or use a Neon database role. Neon does not need any SpareLink environment variables: copy the TLS-enabled pooled connection string (recommended for serverless hosting) or direct connection string, and add that value to Render as `DATABASE_URL`. The API accepts Neon `postgresql://` and `postgres://` URLs and selects the installed psycopg v3 driver. Keep the URL private. Do not put database credentials in Git or Vercel settings.
+
+### 2. Deploy the frontend on Vercel
+
+Import the repository into Vercel and set **Root Directory** to `frontend`. Set this Vercel project environment variable for Production (and Preview if desired):
+
+| Variable | Value |
+| --- | --- |
+| `VITE_API_URL` | `https://sparelink-api.onrender.com/api` (replace with the actual Render service URL if Render assigns a different host) |
+
+Vercel's only required environment variable is `VITE_API_URL`. It is embedded at build time, so redeploy Vercel after changing it. Copy your final Production domain (for example, `https://your-project.vercel.app`) for Render's CORS value below.
+
+### 3. Deploy the API on Render Free
+
+Create a Render Blueprint from this repository and review the `sparelink-api` service in `render.yaml`. It uses Render's free web service. Set the following Render service environment variables:
+
+| Variable | Value |
+| --- | --- |
+| `DATABASE_URL` | Neon TLS-enabled connection string (secret) |
+| `SECRET_KEY` | Keep the Render-generated random value from the Blueprint. If setting it manually, use a unique random value of at least 32 characters. |
+| `CORS_ORIGINS` | Exact Vercel Production origin, e.g. `https://your-project.vercel.app` (no path; comma-separated for additional allowed origins) |
+| `ENVIRONMENT` | `production` (set by Blueprint) |
+| `PYTHON_VERSION` | `3.12.8` (set by Blueprint) |
+| `GEMINI_API_KEY` | Optional; omit to use fallback search |
+
+The Blueprint installs `backend/requirements.txt`. Render Free does not use the paid pre-deploy hook; the start command is `alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port $PORT`. Alembic must finish successfully before FastAPI starts; if a migration fails, Uvicorn will not start. Migrations are applied idempotently on each service start, including wake from free-tier idle. Then check `https://<render-service>.onrender.com/api/health` and `/docs`. Do not put backend secrets in Vercel variables.
+
+### Database migrations and existing local data
+
+The deployed API skips `create_all`; Render's startup command runs committed Alembic revisions before starting the API. Local development retains SQLite startup table creation and its existing database. The current migrations are intended to create the schema on an empty Neon database. Do not run the demo seed script against production: it creates fictional organizations, sample inventory and demo credentials. Deploying does not copy data from your local SQLite file. For each future schema change, add and review a migration, commit it, and Render will apply it on startup before serving API traffic. Test schema changes against a disposable database before production. The free web service runs a single instance; avoid running manual migrations concurrently with a service startup.
+
+### Production notes
+
+- Authentication uses stateless 24-hour JWT bearer tokens. Keep `SECRET_KEY` stable across API restarts and instances or existing tokens will stop validating.
+- `frontend/vercel.json` keeps React Router deep links working on Vercel.
+- Uploaded inventory photos currently live in `backend/uploads`, which is ephemeral on standard Render instances. Configure persistent object storage before relying on uploads in production; listing records remain in Neon but uploaded files may be lost on restart or redeploy.
+- Seeded demo users and sample records should not be treated as production onboarding or credentials.
+- Deployment is not run as part of these instructions; create the external services and deploy only when ready.

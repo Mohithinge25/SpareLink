@@ -20,7 +20,10 @@ from app.core.config import settings
 @asynccontextmanager
 async def lifespan(app):
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-    Base.metadata.create_all(bind=engine)
+    # Local SQLite remains frictionless. Render upgrades the deployed database
+    # with Alembic in the startup command before Uvicorn launches.
+    if settings.environment.lower() != "production":
+        Base.metadata.create_all(bind=engine)
     db=SessionLocal()
     for name,lat,lon in [("MIHAN",21.052,79.047),("Hingna MIDC",21.079,78.978),("Butibori MIDC",20.941,79.004),("Kalmeshwar MIDC",21.235,78.914)]:
         if not db.scalar(select(IndustrialArea).where(func.lower(IndustrialArea.name)==name.lower())): db.add(IndustrialArea(name=name,city="Nagpur",latitude=lat,longitude=lon,active=True))
